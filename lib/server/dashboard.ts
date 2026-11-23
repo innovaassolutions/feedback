@@ -5,10 +5,17 @@ import type { TrendPoint } from "@/components/dashboard/charts";
 import type { Ctx } from "@/lib/server/ctx";
 import { qaStats, type QaStats } from "@/lib/metrics";
 
-/** Q&A figures per delivered session, from the questions the user can see. */
+/**
+ * Q&A figures per delivered session, from the learners' questions the user can see. Questions the
+ * course team added are left out: they'd count as answered the moment they were posted.
+ */
 export async function questionStats(ctx: Ctx, courseId: string) {
   const { data: sessions } = await ctx.db.from("sessions").select("id, number").eq("course_id", courseId).in("state", ["open", "closed"]).order("number");
-  const { data: rows } = await ctx.db.from("questions").select("session_id, state, created_at, first_answered_at, sent_to_instructor_at").eq("course_id", courseId);
+  const { data: rows } = await ctx.db
+    .from("questions")
+    .select("session_id, state, created_at, first_answered_at, sent_to_instructor_at")
+    .eq("course_id", courseId)
+    .neq("origin", "instructor");
   const bySession = new Map<string, QaStats>();
   for (const s of sessions ?? []) bySession.set(s.id, qaStats((rows ?? []).filter((r) => r.session_id === s.id)));
   return {

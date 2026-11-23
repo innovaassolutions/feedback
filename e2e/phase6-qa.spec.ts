@@ -40,3 +40,27 @@ test("an AI answer shows its label and its sources, marked by kind, and verifyin
   await iq.getByRole("button", { name: "Verify" }).click();
   await expect(q.getByTestId("question-state")).toHaveText("Answered by instructor", { timeout: 5000 });
 });
+
+test("an instructor adds a question with its answer, and a learner sees it as from the instructor", async ({ page, browser }) => {
+  const s = await openSession("Instructor adds a question");
+  await signIn(page, "chloe", `/streamspace/ime-engineering/sessions/${s.number}`);
+  // Learners ask; only the course team adds.
+  await expect(page.getByTestId("qa-board")).toBeVisible();
+  await expect(page.getByTestId("add-question")).toHaveCount(0);
+
+  const instructor = await browser.newPage();
+  await signIn(instructor, "marcus", `/streamspace/ime-engineering/sessions/${s.number}`);
+  await instructor.getByRole("button", { name: "Add a question" }).click();
+  await instructor.getByLabel("Question to add").fill("Can I keep the guide open during the exercises?");
+  await instructor.getByLabel("Its answer").fill("Yes, keep it open beside you.");
+  await instructor.getByRole("button", { name: "Add question and answer" }).click();
+  const iq = instructor.getByTestId("question").filter({ hasText: "Can I keep the guide open during the exercises?" });
+  await expect(iq.getByTestId("question-state")).toHaveText("Answered by instructor");
+
+  await page.reload();
+  const q = page.getByTestId("question").filter({ hasText: "Can I keep the guide open during the exercises?" });
+  await expect(q.getByTestId("question-author")).toHaveText("From the instructor");
+  await expect(q.getByTestId("question-state")).toHaveText("Answered by instructor");
+  await expect(q.getByTestId("answer")).toContainText("keep it open beside you");
+  await expect(q.getByTestId("vote")).toBeEnabled();
+});

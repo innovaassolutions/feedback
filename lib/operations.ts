@@ -172,6 +172,13 @@ export const operations = {
     "Posts a question and queues an answer",
     z.object({ session_id: id, text: z.string().trim().min(3).max(2000), anonymous: z.boolean() }),
   ),
+  add_question: op(
+    "POST",
+    "/api/sessions/{session_id}/instructor-questions",
+    "The course team adds a question, with its answer or for the Librarian to answer",
+    // An empty answer means the Librarian answers, as it does a learner's question.
+    z.object({ session_id: id, text: z.string().trim().min(3).max(2000), answer: z.string().trim().max(6000) }),
+  ),
   vote_question: op("POST", "/api/questions/{question_id}/votes", "Adds the learner's \"I have this question too\"", z.object({ question_id: id })),
   answer_question: op(
     "POST",

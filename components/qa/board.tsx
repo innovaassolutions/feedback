@@ -84,6 +84,66 @@ function InstructorTools({ question, answer, onDone }: { question: QuestionView;
   );
 }
 
+/**
+ * The course team adds a question learners have but may not ask in public, with its answer or for
+ * the AI to answer from the course's sources.
+ */
+function AddQuestion({ sessionId, onDone }: { sessionId: string; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function add() {
+    setBusy(true);
+    setError(null);
+    const res = await api("POST", `/api/sessions/${sessionId}/instructor-questions`, { text, answer });
+    setBusy(false);
+    if (!res.ok) return setError(res.error);
+    setText("");
+    setAnswer("");
+    setOpen(false);
+    onDone();
+  }
+  if (!open) {
+    return (
+      <div className="flex flex-wrap items-center gap-3" data-testid="add-question">
+        <Button variant="secondary" onClick={() => setOpen(true)}>Add a question</Button>
+        <p className="text-sm text-muted">Post a question learners have but may not ask, and answer it.</p>
+      </div>
+    );
+  }
+  return (
+    <form
+      className="space-y-2 rounded-theme border border-border p-3"
+      data-testid="add-question"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void add();
+      }}
+    >
+      <label htmlFor={`add-question-${sessionId}`} className="block font-medium">Question to add</label>
+      <textarea id={`add-question-${sessionId}`} value={text} onChange={(e) => setText(e.target.value)} rows={2} className={inputClass} placeholder="How do I…?" />
+      <label htmlFor={`add-answer-${sessionId}`} className="block font-medium">Its answer <span className="font-normal text-muted">(optional)</span></label>
+      <textarea id={`add-answer-${sessionId}`} value={answer} onChange={(e) => setAnswer(e.target.value)} rows={3} className={inputClass} />
+      <p className="text-xs text-muted">
+        Learners see it as from the instructor, and can say they have it too. Leave the answer empty and the AI answers from the course&apos;s sources, marked not reviewed, for you to check.
+      </p>
+      <div className="flex gap-2">
+        <Button type="submit" disabled={busy || text.trim().length < 3}>{busy ? "Adding…" : answer.trim() ? "Add question and answer" : "Add question"}</Button>
+        <Button type="button" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
+      </div>
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+    </form>
+  );
+}
+
+/** A question the team added waits for the team, so it never reads "Sent to instructor". */
+function stateLabel(q: QuestionView) {
+  if (q.from_instructor && q.state === "needs_instructor") return QUESTION_STATE_LABEL.open;
+  return QUESTION_STATE_LABEL[q.state];
+}
+
 export function QaBoard({ sessionId, canAsk, isInstructor, initial }: { sessionId: string; canAsk: boolean; isInstructor: boolean; initial: QuestionView[] }) {
   const [questions, setQuestions] = useState<QuestionView[]>(initial);
   const [text, setText] = useState("");
@@ -156,6 +216,7 @@ export function QaBoard({ sessionId, canAsk, isInstructor, initial }: { sessionI
           <p className="text-xs text-muted">An AI answers straight away from the session&apos;s materials and the product documentation, and says where it found it. Your instructor reviews answers.</p>
         </form>
       ) : null}
+      {isInstructor ? <AddQuestion sessionId={sessionId} onDone={() => void refresh()} /> : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <ul className="space-y-3" data-testid="question-list">
         {questions.map((q) => {
@@ -170,7 +231,7 @@ export function QaBoard({ sessionId, canAsk, isInstructor, initial }: { sessionI
                   </div>
                   <div className="flex items-center gap-2">
                     <Badge tone={q.state === "answered" ? "success" : q.state === "ai_answered" ? "primary" : "neutral"}>
-                      <span data-testid="question-state">{QUESTION_STATE_LABEL[q.state]}</span>
+                      <span data-testid="question-state">{stateLabel(q)}</span>
                     </Badge>
                     {q.sent_to_instructor && q.state !== "answered" && q.state !== "needs_instructor" ? <Badge>Sent to instructor</Badge> : null}
                   </div>

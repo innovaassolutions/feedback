@@ -1,7 +1,8 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { answerQuestionOp, askQuestion, deleteAnswer, deleteQuestion, listQuestions, voteQuestion } from "@/lib/server/ops/questions";
+import { addQuestion, answerQuestionOp, askQuestion, deleteAnswer, deleteQuestion, listQuestions, voteQuestion } from "@/lib/server/ops/questions";
+import { questionStats } from "@/lib/server/dashboard";
 import { addDocumentationSource } from "@/lib/server/ops/documentation";
 import { addDocument } from "@/lib/server/ops/documents";
 import { overrideStubBrain } from "@/lib/server/ai/models";
@@ -242,6 +243,76 @@ describe("admins on the Q&A board", () => {
     // A learner, and another organization's admin, can't.
     expect([403, 404]).toContain(await statusOf(answerQuestionOp(await ctxAs("ben"), { question_id: asked.id as string, text: "Me too", verifies_answer_id: null })));
     expect([403, 404]).toContain(await statusOf(deleteQuestion(await ctxAs("owen"), asked.id as string)));
+  });
+});
+
+describe("questions the course team adds", () => {
+  it("with an answer: shows as from the instructor, answered, becomes a source, and learners can say they have it too", async () => {
+    const s = await openSession("Team adds an answered question");
+    const added = await addQuestion(marcus, { session_id: s.id, text: "Can I keep the rebuild guide open during the exercises?", answer: "Yes. Keep it open beside you; the exercises follow it step by step." });
+    expect(added.question.state).toBe("answered");
+    const [row] = await sql()`select origin, author_id, author_name, state, first_answered_at from public.questions where id = ${added.question.id}`;
+    expect(row).toMatchObject({ origin: "instructor", author_id: marcus.user!.id, author_name: null, state: "answered" });
+    expect(row.first_answered_at).not.toBeNull();
+
+    const aisha = await ctxAs("aisha");
+    const [view] = (await listQuestions(aisha, { session_id: s.id })).questions;
+    expect(view).toMatchObject({ author: "From the instructor", from_instructor: true, mine: false, state: "answered" });
+    expect(view.answers.map((a) => [a.kind, a.verified])).toEqual([["instructor", true]]);
+    expect((await voteQuestion(aisha, { question_id: added.question.id })).votes).toBe(1);
+
+    await marcus.runJobs();
+    const [chunk] = await sql()`select c.source_kind from public.document_chunks c join public.answers a on a.id = c.answer_id where a.question_id = ${added.question.id}`;
+    expect(chunk.source_kind).toBe("verified_answer");
+    // Answered by the team, so the Librarian never ran on it.
+    expect(await sql()`select id from public.agent_runs where question_id = ${added.question.id} and operation in ('answer_question', 'search_sources')`).toHaveLength(0);
+  });
+
+  it("without an answer, the Librarian answers it; what the sources don't cover waits for the team, with no email and no learner id", async () => {
+    const s = await sessionWithGuide("Team adds, AI answers");
+    const covered = await addQuestion(marcus, { session_id: s.id, text: "How do I find my project ID?", answer: "" });
+    const notCovered = await addQuestion(marcus, { session_id: s.id, text: "Which train station is nearest the training venue?", answer: "" });
+    expect(covered.question.state).toBe("open");
+    const run = await marcus.runJobs();
+    expect(run.failed).toBe(0);
+    expect((await stateOf(covered.question.id)).state).toBe("ai_answered");
+    const waiting = await stateOf(notCovered.question.id);
+    expect(waiting.state).toBe("needs_instructor");
+    expect(waiting.sent_to_instructor_at).toBeNull();
+    expect(marcus.outbox.filter((e) => e.text.includes("Which train station is nearest the training venue?"))).toHaveLength(0);
+    const runs = await sql()`select learner_id from public.agent_runs where question_id = any(${[covered.question.id, notCovered.question.id]})`;
+    expect(runs.length).toBeGreaterThan(0);
+    expect(runs.every((r) => r.learner_id === null)).toBe(true);
+    const view = (await listQuestions(marcus, { session_id: s.id })).questions.find((q) => q.id === notCovered.question.id)!;
+    expect(view).toMatchObject({ from_instructor: true, sent_to_instructor: false });
+  });
+
+  it("only the course's instructors and admins add one, only once the session is delivered, and a learner can't post as the instructor", async () => {
+    const s = await openSession("Who adds questions");
+    const input = { session_id: s.id, text: "Is there a recording of the session?", answer: "" };
+    expect(await statusOf(addQuestion(await ctxAs("aisha"), input))).toBe(403);
+    expect(await statusOf(addQuestion(await ctxAs("priya"), input))).toBe(403);
+    expect(await statusOf(addQuestion(await ctxAs("owen"), input))).toBe(404);
+    expect(await statusOf(addQuestion(marcus, { ...input, session_id: ids.s2 }))).toBe(409);
+    // A platform admin, as admins answer and moderate.
+    const byAdmin = await addQuestion(await ctxAs("platformAdmin"), { ...input, answer: "Yes, under Materials by the end of the day." });
+    expect(byAdmin.question.state).toBe("answered");
+
+    // Directly through the database, a learner can't post a question that shows as the instructor's.
+    const aisha = await ctxAs("aisha");
+    for (const author_id of [null, aisha.user!.id]) {
+      const { error } = await aisha.db.from("questions").insert({ organization_id: ids.streamspace, course_id: ids.ime, session_id: s.id, author_id, text: "Posing as the instructor?", state: "open", origin: "instructor" });
+      expect(error).not.toBeNull();
+    }
+    expect(await sql()`select id from public.questions where text = 'Posing as the instructor?'`).toHaveLength(0);
+  });
+
+  it("are left out of the Q&A figures, which measure learners' questions", async () => {
+    const s = await openSession("Team questions not counted");
+    await askQuestion(await ctxAs("ben"), { session_id: s.id, text: "Where do I download the exercise files?", anonymous: true });
+    await addQuestion(marcus, { session_id: s.id, text: "Can I repeat an exercise later?", answer: "Yes, the workspace stays open for a month." });
+    const { bySession } = await questionStats(marcus, ids.ime);
+    expect(bySession.get(s.id)).toMatchObject({ open: 1, answered: 0 });
   });
 });
 

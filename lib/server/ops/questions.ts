@@ -10,6 +10,8 @@ export type QuestionView = {
   text: string;
   state: "open" | "ai_answered" | "needs_instructor" | "answered";
   author: string;
+  /** Added by the course team rather than asked by a learner. */
+  from_instructor: boolean;
   votes: number;
   voted: boolean;
   mine: boolean;
@@ -26,6 +28,14 @@ export type QuestionView = {
   }>;
 };
 
+export const FROM_INSTRUCTOR = "From the instructor";
+
+/** A question added by the course team shows as the instructor's, never as a learner's. */
+function authorLabel(q: { origin: string; author_name: string | null }) {
+  if (q.origin === "instructor") return FROM_INSTRUCTOR;
+  return q.author_name ?? "Anonymous learner";
+}
+
 /** The questions on a session, by votes and then time, with their answers. */
 export async function listQuestions(ctx: Ctx, input: OperationInput<"list_questions">): Promise<{ questions: QuestionView[] }> {
   const user = requireUser(ctx);
@@ -33,7 +43,7 @@ export async function listQuestions(ctx: Ctx, input: OperationInput<"list_questi
   const [{ data: questions }, { data: votes }] = await Promise.all([
     ctx.db
       .from("questions")
-      .select("id, text, state, author_id, author_name, vote_count, created_at, sent_to_instructor_at, answers(id, kind, text, verified, edited, sources_disagree, citations, created_at)")
+      .select("id, text, state, origin, author_id, author_name, vote_count, created_at, sent_to_instructor_at, answers(id, kind, text, verified, edited, sources_disagree, citations, created_at)")
       .eq("session_id", session.id)
       .order("vote_count", { ascending: false })
       .order("created_at", { ascending: true }),
@@ -45,7 +55,8 @@ export async function listQuestions(ctx: Ctx, input: OperationInput<"list_questi
       id: q.id,
       text: q.text,
       state: q.state,
-      author: q.author_name ?? "Anonymous learner",
+      author: authorLabel(q),
+      from_instructor: q.origin === "instructor",
       votes: q.vote_count,
       voted: myVotes.has(q.id),
       mine: q.author_id === user.id,
@@ -96,6 +107,46 @@ export async function askQuestion(ctx: Ctx, input: OperationInput<"ask_question"
   await enqueue(ctx.admin, { kind: "answer_question", payload: { question_id: data.id }, organizationId: session.organization_id });
   kickJobs(ctx);
   return { question: { ...data, author: data.author_name ?? "Anonymous learner" } };
+}
+
+/**
+ * The course team adds a question learners have but may not ask in public. With an answer, it is
+ * posted answered, and the answer becomes a source like any the instructor writes. Without one,
+ * the Librarian answers it from the course's sources, as it does a learner's question.
+ */
+export async function addQuestion(ctx: Ctx, input: OperationInput<"add_question">) {
+  const user = requireUser(ctx);
+  const session = await sessionForUser(ctx, input.session_id);
+  if (!(await readsCourseDetail(ctx, session.course_id))) throw forbidden("Only the course's instructors and admins can add questions");
+  if (session.state !== "open" && session.state !== "closed") throw conflict("Questions open once the session has been delivered");
+  const { data, error } = await ctx.db
+    .from("questions")
+    .insert({
+      organization_id: session.organization_id,
+      course_id: session.course_id,
+      session_id: session.id,
+      author_id: user.id,
+      author_name: null,
+      text: input.text,
+      state: "open",
+      origin: "instructor",
+    })
+    .select("id")
+    .single();
+  if (error) throw new Error(`add question: ${error.message}`);
+  if (input.answer) {
+    try {
+      await answerQuestionOp(ctx, { question_id: data.id, text: input.answer, verifies_answer_id: null });
+    } catch (err) {
+      // A question meant to go up with its answer doesn't stay up without it.
+      await ctx.db.from("questions").delete().eq("id", data.id);
+      throw err;
+    }
+    return { question: { id: data.id, state: "answered" as const } };
+  }
+  await enqueue(ctx.admin, { kind: "answer_question", payload: { question_id: data.id }, organizationId: session.organization_id });
+  kickJobs(ctx);
+  return { question: { id: data.id, state: "open" as const } };
 }
 
 /** One "I have this question too" per learner per question. */

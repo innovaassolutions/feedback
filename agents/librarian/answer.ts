@@ -66,7 +66,9 @@ async function citationsFor(db: AdminClient, hits: SourceHit[], orgSlug: string,
   return out;
 }
 
-async function sendToInstructor(deps: JobDeps, q: { id: string; course_id: string; text: string; session_number: number }, reason: string) {
+async function sendToInstructor(deps: JobDeps, q: { id: string; course_id: string; text: string; session_number: number; from_instructor: boolean }, reason: string) {
+  // The course team added this question and reviews its answer on the board; no email about it.
+  if (q.from_instructor) return;
   await deps.admin.from("questions").update({ sent_to_instructor_at: deps.now().toISOString() }).eq("id", q.id);
   await emailInstructors(deps, q.course_id, {
     subject: `A question needs your answer (Session ${q.session_number})`,
@@ -109,11 +111,14 @@ export async function answerQuestion(payload: { question_id: string }, deps: Job
   const db = deps.admin;
   const { data: q } = await db
     .from("questions")
-    .select("id, organization_id, course_id, session_id, author_id, text, state, sessions!inner(number, title), courses!inner(slug, organizations!inner(slug))")
+    .select("id, organization_id, course_id, session_id, author_id, origin, text, state, sessions!inner(number, title), courses!inner(slug, organizations!inner(slug))")
     .eq("id", payload.question_id)
     .maybeSingle();
   if (!q || q.state !== "open") return "skipped";
-  const info = { id: q.id, course_id: q.course_id, text: q.text, session_number: q.sessions.number };
+  const fromInstructor = q.origin === "instructor";
+  const info = { id: q.id, course_id: q.course_id, text: q.text, session_number: q.sessions.number, from_instructor: fromInstructor };
+  // Run records carry a learner id only for a learner's named question; the course team isn't a learner.
+  const learnerId = fromInstructor ? null : q.author_id;
 
   const agent = loadAgentFile("librarian");
   const meta = {
@@ -124,10 +129,10 @@ export async function answerQuestion(payload: { question_id: string }, deps: Job
     operation: "answer_question",
     sessionId: q.session_id,
     questionId: q.id,
-    learnerId: q.author_id,
+    learnerId,
   };
 
-  const searchMeta = { organizationId: q.organization_id, questionId: q.id, sessionId: q.session_id, learnerId: q.author_id };
+  const searchMeta = { organizationId: q.organization_id, questionId: q.id, sessionId: q.session_id, learnerId };
   const search: Search = (query, scope) => searchSources(db, q.course_id, q.session_id, query, searchMeta, scope);
   const first = await search(q.text, "everything");
   if (!first.length) {
