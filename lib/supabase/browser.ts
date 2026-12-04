@@ -19,6 +19,11 @@ function connection(): { url: string; cookieName: string } {
   return { url: url.origin, cookieName };
 }
 
+/** The Supabase address this browser uses, for calls the client library doesn't make itself. */
+export function supabaseUrl(): string {
+  return connection().url;
+}
+
 export function browserClient() {
   if (!client) {
     const { url, cookieName } = connection();

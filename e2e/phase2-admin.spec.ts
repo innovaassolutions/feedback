@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { SEED_USERS } from "../lib/server/seed";
-import { signIn, waitForSignInLink } from "./support";
+import { admin, signIn, waitForSignInLink } from "./support";
 
 const COURSE = "/streamspace/ime-engineering";
 
@@ -58,4 +58,25 @@ test("a corrupt upload shows a failure message on the administration page", asyn
   await page.getByLabel("Title").fill(`Broken ${Date.now()}`);
   await page.getByRole("button", { name: "Upload document" }).click();
   await expect(page.getByTestId("document-list").getByRole("alert").first()).toContainText("couldn't read this PDF", { timeout: 30_000 });
+});
+
+test("an instructor uploads a session recording, and a learner plays it on the session page", async ({ page, browser }) => {
+  const db = admin();
+  const { data: course } = await db.from("courses").select("id, organization_id").eq("slug", "ime-engineering").single();
+  const number = 50000 + Math.floor(Math.random() * 9000);
+  await db.from("sessions").insert({ organization_id: course!.organization_id, course_id: course!.id, number, title: "Recorded session", date: "2026-12-04", state: "open", opened_at: new Date().toISOString() });
+
+  const instructor = await browser.newPage();
+  await signIn(instructor, "marcus", `/streamspace/ime-engineering/admin/sessions/${number}`);
+  const card = instructor.getByTestId("recordings-card");
+  // The start of an MP4 file: enough for the app's type check, though not a playable video.
+  const mp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, ...new Array(1024).fill(0)]);
+  await card.getByLabel("Video").setInputFiles({ name: "session-recording.mp4", mimeType: "video/mp4", buffer: mp4 });
+  await card.getByLabel("Recording title").fill("Full session");
+  await card.getByRole("button", { name: "Upload video" }).click();
+  await expect(card.getByTestId("recording-list")).toContainText("Full session", { timeout: 30_000 });
+
+  await signIn(page, "chloe", `/streamspace/ime-engineering/sessions/${number}`);
+  const rec = page.getByTestId("recording").filter({ hasText: "Full session" });
+  await expect(rec.locator("video")).toHaveAttribute("src", /\/storage\/v1\/object\/sign\/recordings\//);
 });

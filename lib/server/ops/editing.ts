@@ -5,6 +5,7 @@ import { conflict, forbidden, notFound, unprocessable } from "@/lib/server/http"
 import { enqueue } from "@/lib/server/jobs/queue";
 import { parseSlug, slugErrorMessage } from "@/lib/slug";
 import { courseForUser, kickJobs, requireManage, sessionForUser } from "./common";
+import { removeStoredRecordings } from "./recordings";
 
 // Changing and removing what admins and instructors create. Learner feedback is never removed
 // here: a course or session with interviews (or, for a session, questions) can't be deleted, and
@@ -80,6 +81,7 @@ export async function deleteCourse(ctx: Ctx, input: OperationInput<"delete_cours
   const { count } = await ctx.admin.from("interviews").select("id", { count: "exact", head: true }).eq("course_id", course.id);
   if (count) throw conflict("This course has learner feedback, so it can't be deleted. Rename it instead, or ask the platform team.");
   await removeStoredDocuments(ctx, { course_id: course.id });
+  await removeStoredRecordings(ctx, { course_id: course.id });
   const { data, error } = await ctx.db.from("courses").delete().eq("id", course.id).select("id");
   if (error) throw new Error(`delete course: ${error.message}`);
   if (!data?.length) throw conflict("The course couldn't be deleted.");
@@ -110,6 +112,7 @@ export async function deleteSession(ctx: Ctx, input: OperationInput<"delete_sess
   ]);
   if (interviews || questions) throw conflict("This session has learner feedback or questions, so it can't be deleted. Rename it instead.");
   await removeStoredDocuments(ctx, { session_id: session.id });
+  await removeStoredRecordings(ctx, { session_id: session.id });
   const { data, error } = await ctx.db.from("sessions").delete().eq("id", session.id).select("id");
   if (error) throw new Error(`delete session: ${error.message}`);
   if (!data?.length) throw conflict("The session couldn't be deleted.");

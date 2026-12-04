@@ -87,6 +87,20 @@ export function documentStoragePath(ids: { organizationId: string; courseId: str
   return `${ids.organizationId}/${ids.courseId}/${ids.sessionId}/${documentId}/${safeFileName(fileName)}`;
 }
 
+/** A session recording: an MP4 video, as Teams saves its meeting recordings. */
+export const MAX_RECORDING_BYTES = 2 * 1024 * 1024 * 1024;
+export const RECORDING_ACCEPT = ".mp4,video/mp4";
+
+/** Where a session recording is stored, in the same folder shape as a document. */
+export function recordingStoragePath(ids: { organizationId: string; courseId: string; sessionId: string }, recordingId: string, fileName: string): string {
+  return `${ids.organizationId}/${ids.courseId}/${ids.sessionId}/${recordingId}/${safeFileName(fileName)}`;
+}
+
+/** An MP4 file: named .mp4, and its first box is an ISO media "ftyp" box. */
+export function isMp4(name: string, head: Uint8Array): boolean {
+  return extensionOf(name) === "mp4" && head.length >= 8 && startsWith(head.slice(4, 8), [0x66, 0x74, 0x79, 0x70]);
+}
+
 export function safeFileName(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? "file";
   return base.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 120) || "file";

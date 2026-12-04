@@ -8,6 +8,7 @@ import { JoinLink } from "@/components/join-link";
 import { QaBoard } from "@/components/qa/board";
 import { requestCtx } from "@/lib/server/route";
 import { listQuestions } from "@/lib/server/ops/questions";
+import { recordingsToWatch } from "@/lib/server/ops/recordings";
 
 export default async function SessionPage({ params }: PageProps<"/[org]/[course]/sessions/[n]">) {
   const { org, course, n } = await params;
@@ -36,6 +37,8 @@ export default async function SessionPage({ params }: PageProps<"/[org]/[course]
   const { data: changes } = previous
     ? await db.from("actions").select("id, you_said, we_did, status").eq("session_id", previous.id).order("created_at")
     : { data: [] };
+  // Row Level Security returns recordings only to the course's learners and managers.
+  const recordings = await recordingsToWatch(await requestCtx(), session.id);
   const base = `/${org}/${course}/sessions/${session.number}`;
   const qaOpen = session.state === "open" || session.state === "closed";
   const questions = qaOpen ? (await listQuestions(await requestCtx(), { session_id: session.id })).questions : [];
@@ -80,6 +83,32 @@ export default async function SessionPage({ params }: PageProps<"/[org]/[course]
                 </li>
               ))}
             </ul>
+          </Card>
+        ) : null}
+        {recordings.length || ctx.can.manage ? (
+          <Card data-testid="recordings">
+            <h2 className="mb-3 text-lg font-semibold">{recordings.length === 1 ? "Recording" : "Recordings"}</h2>
+            {recordings.length ? (
+              <ul className="space-y-6">
+                {recordings.map((r) => (
+                  <li key={r.id} data-testid="recording">
+                    <h3 className="mb-2 font-medium">{r.title}</h3>
+                    {r.url ? (
+                      // Played straight from storage through a signed link that lasts the page's visit.
+                      <video controls playsInline preload="metadata" src={r.url} className="aspect-video w-full rounded-theme border border-border bg-background">
+                        Your browser can&apos;t play this video.
+                      </video>
+                    ) : (
+                      <p className="text-sm text-muted">This recording can&apos;t be played right now. Reload the page to try again.</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-muted">
+                No recordings yet. <a href={`/${org}/${course}/admin/sessions/${session.number}`}>Add one in Course setup</a>.
+              </p>
+            )}
           </Card>
         ) : null}
         <Card>

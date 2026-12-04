@@ -40,6 +40,14 @@ export const operations = {
     z.object({ session_id: id, document_id: id, file_name: text(255), title: text(200), audience: z.enum(["learners", "agents_only"]) }),
   ),
   remove_document: op("DELETE", "/api/documents/{document_id}", "Removes a document and its chunks", z.object({ document_id: id })),
+  register_recording: op(
+    "POST",
+    "/api/sessions/{session_id}/recordings",
+    "Checks a video the browser stored directly in the session's folder, then lists it for learners to watch",
+    z.object({ session_id: id, recording_id: id, file_name: text(255), title: text(200) }),
+  ),
+  update_recording: op("POST", "/api/recordings/{recording_id}", "Renames a session recording", z.object({ recording_id: id, title: text(200) })),
+  remove_recording: op("DELETE", "/api/recordings/{recording_id}", "Removes a session recording and its video", z.object({ recording_id: id })),
   approve_brief: op(
     "POST",
     "/api/sessions/{session_id}/brief",

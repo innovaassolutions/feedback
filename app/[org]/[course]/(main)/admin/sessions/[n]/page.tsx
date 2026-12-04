@@ -7,6 +7,7 @@ import { SESSION_STATE_LABEL, describeSessionState, formatDate } from "@/lib/lab
 import { Badge, Card, PageTitle } from "@/components/ui";
 import { StateButton } from "@/components/admin/state-button";
 import { DocumentsPanel } from "@/components/admin/documents-panel";
+import { RecordingsPanel } from "@/components/admin/recordings-panel";
 import { BriefEditor } from "@/components/admin/brief-editor";
 import { JoinLink } from "@/components/join-link";
 import { ActionButton, DeleteButton, EditForm } from "@/components/admin/edit-forms";
@@ -40,6 +41,7 @@ export default async function AdminSessionPage({ params }: PageProps<"/[org]/[co
     .select("id, title, audience, status, error, file_name, size_bytes, updated_at")
     .eq("session_id", session.id)
     .order("created_at");
+  const { data: recordings } = await db.from("recordings").select("id, title, file_name, size_bytes").eq("session_id", session.id).order("created_at");
   const joinUrl = `${await requestOrigin()}/${org}/${course}/sessions/${session.number}/interview`;
   const brief = (session.brief_approved_at ? session.brief : session.brief_draft) as Brief | null;
 
@@ -128,6 +130,13 @@ export default async function AdminSessionPage({ params }: PageProps<"/[org]/[co
               Open its Q&amp;A board{questionCount ? ` (${questionCount} ${questionCount === 1 ? "question" : "questions"}${waitingCount ? `, ${waitingCount} waiting for an answer` : ""})` : ""}
             </Link>
           </p>
+        </Card>
+        <Card data-testid="recordings-card">
+          <h2 className="mb-1 text-lg font-semibold">Recordings</h2>
+          <p className="mb-3 text-sm text-muted">
+            The session&apos;s video, for learners to watch again on the session page. Only the course&apos;s learners and its instructors and admins can watch it; sponsors can&apos;t. To let the AI answer questions from what was said, add the recording&apos;s transcript under Documents too.
+          </p>
+          <RecordingsPanel organizationId={ctx.course.organization_id} courseId={ctx.course.id} sessionId={session.id} recordings={recordings ?? []} />
         </Card>
       </div>
       <nav aria-label="Other sessions" className="mt-6 flex flex-wrap justify-between gap-3 text-sm">

@@ -1228,6 +1228,67 @@ export type Database = {
           },
         ]
       }
+      recordings: {
+        Row: {
+          course_id: string
+          created_at: string
+          created_by: string | null
+          file_name: string
+          id: string
+          organization_id: string
+          session_id: string
+          size_bytes: number
+          storage_path: string
+          title: string
+        }
+        Insert: {
+          course_id: string
+          created_at?: string
+          created_by?: string | null
+          file_name: string
+          id?: string
+          organization_id: string
+          session_id: string
+          size_bytes: number
+          storage_path: string
+          title: string
+        }
+        Update: {
+          course_id?: string
+          created_at?: string
+          created_by?: string | null
+          file_name?: string
+          id?: string
+          organization_id?: string
+          session_id?: string
+          size_bytes?: number
+          storage_path?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "recordings_course_id_fkey"
+            columns: ["course_id"]
+            isOneToOne: false
+            referencedRelation: "courses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "recordings_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "recordings_session_id_fkey"
+            columns: ["session_id"]
+            isOneToOne: false
+            referencedRelation: "sessions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       ratings: {
         Row: {
           choice: string
