@@ -1,7 +1,7 @@
 import type { Ctx } from "@/lib/server/ctx";
 import { requireUser } from "@/lib/server/ctx";
 import type { OperationInput } from "@/lib/operations";
-import { conflict, notFound, unprocessable } from "@/lib/server/http";
+import { HttpError, conflict, notFound, unprocessable } from "@/lib/server/http";
 import { MAX_RECORDING_BYTES, isMp4, recordingStoragePath, safeFileName } from "@/lib/files";
 import { requireManage, sessionForUser } from "./common";
 
@@ -12,24 +12,33 @@ export const WATCH_SECONDS = 12 * 60 * 60;
 
 export type RecordingRow = { id: string; title: string; file_name: string; size_bytes: number; storage_path: string };
 
+/** How long the check waits to read a stored video's first bytes before giving up for now. */
+const HEAD_TIMEOUT_MS = 15_000;
+
 /**
  * The first bytes of a stored file, read without downloading the rest: a recording can be
- * gigabytes, and the type check needs twelve bytes.
+ * gigabytes, and the type check needs twelve bytes. Null when storage didn't answer in time, which
+ * says nothing about the file, so the caller keeps it and asks for the check again.
  */
-async function headOf(ctx: Ctx, path: string): Promise<Uint8Array> {
+async function headOf(ctx: Ctx, path: string): Promise<Uint8Array | null> {
   const { data } = await ctx.admin.storage.from(BUCKET).createSignedUrl(path, 60);
-  if (!data) return new Uint8Array();
-  const res = await fetch(data.signedUrl, { headers: { Range: "bytes=0-15" } });
-  const reader = res.body?.getReader();
-  if (!reader) return new Uint8Array();
-  const out: number[] = [];
-  while (out.length < 16) {
-    const { value, done } = await reader.read();
-    if (done || !value) break;
-    out.push(...value.slice(0, 16 - out.length));
+  if (!data) return null;
+  try {
+    // no-store: Next.js must not hold the response for its data cache, which would read it whole.
+    const res = await fetch(data.signedUrl, { headers: { Range: "bytes=0-15" }, cache: "no-store", signal: AbortSignal.timeout(HEAD_TIMEOUT_MS) });
+    const reader = res.body?.getReader();
+    if (!reader) return null;
+    const out: number[] = [];
+    while (out.length < 16) {
+      const { value, done } = await reader.read();
+      if (done || !value) break;
+      out.push(...value.slice(0, 16 - out.length));
+    }
+    await reader.cancel().catch(() => {});
+    return Uint8Array.from(out);
+  } catch {
+    return null;
   }
-  await reader.cancel().catch(() => {});
-  return Uint8Array.from(out);
 }
 
 /**
@@ -44,16 +53,29 @@ export async function registerRecording(ctx: Ctx, input: OperationInput<"registe
   const fileName = safeFileName(input.file_name);
   const path = recordingStoragePath({ organizationId: session.organization_id, courseId: session.course_id, sessionId: session.id }, input.recording_id, fileName);
   const folder = path.slice(0, path.lastIndexOf("/"));
+  // Each step's time is logged (ids and timings only), so a slow check shows where it waited.
+  const started = performance.now();
+  const timings: Record<string, number> = {};
+  const lap = (step: string) => (timings[step] = Math.round(performance.now() - started));
   const { data: listed } = await ctx.admin.storage.from(BUCKET).list(folder, { search: fileName });
+  lap("listed");
   const stored = (listed ?? []).find((o) => o.name === fileName);
   if (!stored) throw notFound("The uploaded video wasn't found. Upload it again.");
 
   const size = Number((stored.metadata as { size?: number } | null)?.size ?? 0);
+  const head = size && size <= MAX_RECORDING_BYTES ? await headOf(ctx, path) : new Uint8Array();
+  lap("head_read");
+  console.info("register_recording", { recording_id: input.recording_id, size, head_bytes: head?.length ?? null, ...timings });
+  if (head === null) {
+    // Storage didn't answer in time. The video stays stored, so the check can run again without
+    // uploading it again.
+    throw new HttpError(503, "The video is uploaded, but it couldn't be checked just now. Choose Check the video again.");
+  }
   const problem = !size
     ? "The file is empty"
     : size > MAX_RECORDING_BYTES
       ? "Videos can be up to 2 GB"
-      : !isMp4(fileName, await headOf(ctx, path))
+      : !isMp4(fileName, head)
         ? "Upload an MP4 video, such as a Teams recording"
         : null;
   if (problem) {

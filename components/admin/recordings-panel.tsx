@@ -16,6 +16,14 @@ const megabytes = (bytes: number) => `${Math.round(bytes / MB).toLocaleString()}
 const CHUNK_BYTES = 6 * MB;
 
 type Progress = { sent: number; total: number };
+/** A video that's stored but not yet checked and listed. */
+type Pending = { recordingId: string; fileName: string; title: string };
+
+/** The start of an MP4 file: an ISO media "ftyp" box. Checked before uploading anything. */
+async function startsLikeMp4(file: File): Promise<boolean> {
+  const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  return new TextDecoder().decode(head.slice(4, 8)) === "ftyp";
+}
 
 /**
  * Session recordings: the course team uploads each video straight to Storage in resumable pieces,
@@ -37,7 +45,29 @@ export function RecordingsPanel({
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [finishing, setFinishing] = useState(false);
+  const [pending, setPending] = useState<Pending | null>(null);
   const upload = useRef<Upload | null>(null);
+
+  /**
+   * Asks the app to check the stored video and list it. If the check couldn't finish, the video
+   * stays stored and the check can run again without uploading it again. A refused file is gone.
+   */
+  async function register(p: Pending) {
+    setError(null);
+    setFinishing(true);
+    const res = await api("POST", `/api/sessions/${sessionId}/recordings`, { recording_id: p.recordingId, file_name: p.fileName, title: p.title });
+    setFinishing(false);
+    setProgress(null);
+    if (res.ok) {
+      setPending(null);
+      (document.getElementById("recording-form") as HTMLFormElement | null)?.reset();
+      router.refresh();
+      return;
+    }
+    const refused = res.status === 422 || res.status === 404 || res.status === 403;
+    setPending(refused ? null : p);
+    setError(refused || res.status === 503 ? res.error : `${res.error}. The video is uploaded; choose Check the video again.`);
+  }
   const folder = `${organizationId}/${courseId}/${sessionId}/`;
 
   function failed(err: unknown) {
@@ -51,9 +81,10 @@ export function RecordingsPanel({
     const file = form.get("file");
     if (!(file instanceof File) || file.size === 0) return setError("Choose a video to upload.");
     if (file.size > MAX_RECORDING_BYTES) return setError("Videos can be up to 2 GB.");
-    if (!/\.mp4$/i.test(file.name)) return setError("Upload an MP4 video, such as a Teams recording.");
+    if (!/\.mp4$/i.test(file.name) || !(await startsLikeMp4(file))) return setError("Upload an MP4 video, such as a Teams recording.");
     const title = String(form.get("title") ?? "").trim() || file.name.replace(/\.[^.]+$/, "");
     setError(null);
+    setPending(null);
     const db = browserClient();
     let path = recordingStoragePath({ organizationId, courseId, sessionId }, crypto.randomUUID(), file.name);
 
@@ -78,15 +109,9 @@ export function RecordingsPanel({
         setProgress(null);
         setError(failed(err));
       },
-      onSuccess: async () => {
+      onSuccess: () => {
         upload.current = null;
-        setFinishing(true);
-        const res = await api("POST", `/api/sessions/${sessionId}/recordings`, { recording_id: path.split("/")[3], file_name: file.name, title });
-        setFinishing(false);
-        setProgress(null);
-        if (!res.ok) return setError(res.error);
-        (document.getElementById("recording-form") as HTMLFormElement | null)?.reset();
-        router.refresh();
+        void register({ recordingId: path.split("/")[3], fileName: file.name, title });
       },
     });
 
@@ -154,6 +179,11 @@ export function RecordingsPanel({
           </div>
         ) : null}
         {error ? <div className="sm:col-span-2"><Notice tone="danger">{error}</Notice></div> : null}
+        {pending && !finishing ? (
+          <div className="sm:col-span-2">
+            <Button type="button" onClick={() => void register(pending)}>Check the video again</Button>
+          </div>
+        ) : null}
         <div className="flex gap-2">
           <Button type="submit" disabled={busy}>{finishing ? "Checking…" : progress ? "Uploading…" : "Upload video"}</Button>
           {progress && !finishing ? <Button type="button" variant="ghost" onClick={cancel}>Cancel</Button> : null}
